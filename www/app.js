@@ -1,6 +1,7 @@
 'use strict';
 
 const STORAGE_KEY = 'lwl_speiseplan_android_v2';
+const SERVER_CANTEEN_URL = 'https://lauju.185-133-50-189.sslip.io/speiseplan/canteen.json';
 const REMOTE_CANTEEN_URL = 'https://raw.githubusercontent.com/Lauju1909/BarrierefreiesWebUntis/main/canteen_seed.json';
 
 let currentTab = 'canteen';
@@ -234,34 +235,41 @@ function getFullCanteenWeeksList(canteenData) {
   const currentKw = getISOWeekNumber(now);
   const currentYear = now.getFullYear();
 
-  const candidateKws = [
-    currentKw - 1,
-    currentKw,
-    currentKw + 1,
-    currentKw + 2,
-    currentKw + 3
-  ];
+  // Build rolling window (-1 to +3 weeks) with proper year-wrap handling (e.g. KW 53 -> KW 1)
+  const slots = [];
+  const seenWids = new Set();
+  for (let offset = -1; offset <= 3; offset++) {
+    const d = new Date(now.getTime() + offset * 7 * 86400000);
+    const kw = getISOWeekNumber(d);
+    const yr = d.getFullYear();
+    const wid = 'kw' + kw;
+    if (!seenWids.has(wid)) {
+      seenWids.add(wid);
+      slots.push({ kw, year: yr, wid, offset });
+    }
+  }
 
-  Object.keys(knownDict).forEach(wid => {
-    const w = knownDict[wid];
-    if (typeof w.kw === 'number' && !candidateKws.includes(w.kw)) {
-      candidateKws.push(w.kw);
+  // Also include any extra weeks delivered by the server
+  knownWeeks.forEach(w => {
+    if (w && w.weekId && !seenWids.has(w.weekId)) {
+      seenWids.add(w.weekId);
+      slots.push({ kw: Number(w.kw) || 0, year: Number(w.year) || currentYear, wid: w.weekId, offset: 99 });
     }
   });
 
-  const validKws = candidateKws.filter(k => k >= 1 && k <= 53).sort((a, b) => a - b);
+  slots.sort((a, b) => (a.year - b.year) || (a.kw - b.kw));
 
-  return validKws.map(kw => {
-    const wid = 'kw' + kw;
-    const range = getDateRangeOfKW(currentYear, kw);
-    const isCur = (kw === currentKw);
+  return slots.map(slot => {
+    const { kw, year, wid, offset } = slot;
+    const range = getDateRangeOfKW(year, kw);
+    const isCur = (kw === currentKw && offset === 0);
 
     let defaultLabel = 'Kalenderwoche ' + kw + ' (' + range + ')';
     if (isCur) {
       defaultLabel = 'Diese Woche (KW ' + kw + ': ' + range + ')';
-    } else if (kw === currentKw - 1) {
+    } else if (offset === -1) {
       defaultLabel = 'Vorige Woche (KW ' + kw + ': ' + range + ')';
-    } else if (kw === currentKw + 1) {
+    } else if (offset === 1) {
       defaultLabel = 'Nächste Woche (KW ' + kw + ': ' + range + ')';
     }
 
@@ -271,6 +279,7 @@ function getFullCanteenWeeksList(canteenData) {
       return {
         weekId: wid,
         kw: kw,
+        year: k.year || year,
         label: isCur ? ('Diese Woche (KW ' + kw + ': ' + (k.dateRange || range) + ')') : (k.label || defaultLabel),
         dateRange: k.dateRange || range,
         isCurrent: isCur,
@@ -282,6 +291,7 @@ function getFullCanteenWeeksList(canteenData) {
     return {
       weekId: wid,
       kw: kw,
+      year: year,
       label: defaultLabel,
       dateRange: range,
       isCurrent: isCur,
@@ -679,13 +689,23 @@ async function refreshCanteenData(silent = false) {
   try {
     let freshData = null;
 
-    // 1. Online GitHub Raw Live-Feed (funktioniert auf Android im Internet)
+    // 1. PRIMARY: Lauju Contabo Speiseplan-Server (3-Stufen-Excel + KI-Resilienz)
     try {
-      const json = await fetchJsonSafe(REMOTE_CANTEEN_URL + '?t=' + Date.now());
+      const json = await fetchJsonSafe(SERVER_CANTEEN_URL + '?t=' + Date.now());
       if (json && Array.isArray(json.weeks) && json.weeks.length > 0) {
         freshData = json;
       }
     } catch (_) {}
+
+    // 2. Fallback: Online GitHub Raw Live-Feed
+    if (!freshData) {
+      try {
+        const json = await fetchJsonSafe(REMOTE_CANTEEN_URL + '?t=' + Date.now());
+        if (json && Array.isArray(json.weeks) && json.weeks.length > 0) {
+          freshData = json;
+        }
+      } catch (_) {}
+    }
 
     // 2. Fallback: Lokale Datei canteen_seed.json (Android APK Assets / Offline-Seed)
     if (!freshData) {
