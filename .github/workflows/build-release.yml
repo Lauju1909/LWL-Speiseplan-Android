@@ -1,0 +1,47 @@
+name: Build & Release LWL Speiseplan APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Sync Capacitor & Build Signed Release APK
+        env:
+          LAUJU_KEYSTORE_B64: ${{ secrets.LAUJU_KEYSTORE_B64 }}
+          LAUJU_KEYSTORE_PASS: ${{ secrets.LAUJU_KEYSTORE_PASS }}
+          LAUJU_KEY_ALIAS: ${{ secrets.LAUJU_KEY_ALIAS }}
+        run: |
+          npm install
+          npx cap sync android
+          VERSION=$(grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -n 1)
+          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "$LAUJU_KEYSTORE_B64" | base64 -d > /tmp/lwl_speiseplan.keystore
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          "$ZIPALIGN" -p -f 4 "$APK" /tmp/aligned.apk
+          "$APKSIGNER" sign --ks /tmp/lwl_speiseplan.keystore --ks-key-alias "$LAUJU_KEY_ALIAS" --ks-pass "pass:$LAUJU_KEYSTORE_PASS" --key-pass "pass:$LAUJU_KEYSTORE_PASS" --out "../LWL_Speiseplan_v${VERSION}.apk" /tmp/aligned.apk
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: LWL Speiseplan v${{ env.APP_VERSION }}
+          files: LWL_Speiseplan_v${{ env.APP_VERSION }}.apk
